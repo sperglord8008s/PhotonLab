@@ -1,12 +1,16 @@
 # PhotonLab — real-time low-light camera
 
-**0.1.0-alpha · Android 10+ · Apache-2.0**
+**0.2.0-alpha · Android 10+ · Apache-2.0**
 
 Experimental, fully offline Camera2 / OpenGL ES 3 low-light viewfinder. The goal is to reveal what the sensor actually captured, not to generate scene detail. There are no ads, network permissions, analytics, cloud services, models, or external runtime dependencies. The application does not ask for microphone or location access.
 
+## 0.2 motion and sensor controls
+
+See [MOTION.md](MOTION.md) for rotation, profiles, Camera2 pixel modes, hardware EIS/OIS, motion-compensated history and separate software EIS. The previous alpha compiled; the new implementation requires CI and physical testing.
+
 ## Build status
 
-The JVM reference tests pass. This source has **not** been compiled against the Android SDK or installed on a handset: the authoring environment lacks the SDK, Gradle and network access. Treat this as an alpha source candidate, not a verified release. CI is supplied but has not run. No APK is included.
+See GitHub Actions for the current build and numerical test results. No physical handset validation has been established. Treat this as an experimental alpha; APKs are CI artifacts.
 
 ## Features implemented in source
 
@@ -29,7 +33,7 @@ gradle --no-daemon :app:assembleDebug :app:lintDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-There is no Gradle wrapper binary bundled; install Gradle 8.9 or use Android Studio with that Gradle distribution. The `android.yml` GitHub Actions workflow installs the tools and uploads the debug APK artifact on a successful build/lint. Upload the project including `.github/` to your own repository and run the workflow. No repository has been created or modified by this delivery.
+There is no Gradle wrapper binary bundled; install Gradle 8.9 or use Android Studio with that Gradle distribution. The `android.yml` GitHub Actions workflow installs the tools and uploads the debug APK artifact on a successful build/lint. Upload the project including `.github/` to your own repository and run the workflow. The workflow runs on pushes and uploads the APK.
 
 ## Suggested first test
 
@@ -37,11 +41,11 @@ Use the main rear camera, a static dark scene, and the same illumination through
 
 ## Limits and validation
 
-- The filter uses per-pixel difference rejection, **not** optical flow, global registration, true multi-frame super-resolution, or a neural network. Moving textures can still ghost, particularly in dark areas where noise and motion are hard to distinguish.
+- The filter uses per-pixel difference rejection, **not** optical flow, true multi-frame super-resolution, or a neural network. Optional global registration is now available. Moving textures can still ghost, particularly in dark areas where noise and motion are hard to distinguish.
 - Exposure gain is applied to approximate inverse-gamma ISP RGB; it is not sensor calibration or physically exact radiance. Clipping, compression, black-level crushing and noise can destroy information before the app receives it. The app cannot recover information that never reached the sensor or was discarded by the ISP.
 - Sensor FPS is not processed/display FPS. Frame callbacks may coalesce under load. Measure effective rendered FPS, power and latency on hardware before making performance claims.
 - JVM tests cover the scalar tone curve and motion weight maths; they do not test the Android lifecycle, camera HAL, GPU shader execution or snapshot correctness. See DESIGN.md for validation checklist.
-- No enhanced video encoding, RAW burst pipeline, autofocus lock, explicit vendor controls, frame alignment or AI model in this alpha.
+- No enhanced video encoding, RAW burst pipeline, autofocus lock, explicit vendor controls or AI model in this alpha.
 
 ## References
 

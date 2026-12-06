@@ -23,6 +23,39 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
     int w=0,h=0,screenW=0,screenH=0,index=0,frame=0; long generation=-2;
     boolean valid=false,rawValid=false,halfFloat=false,failed=false;
     final float[] matrix=new float[16];
+    int analysisTexture,analysisFbo,aw,ah;
+    ByteBuffer analysisBytes;
+    float[] analysisCurrent,analysisPrevious;
+    boolean havePrevious=false;
+    double[] displayWarp=Registration.identity();
+    volatile String registrationStatus="Registration off";
+    void resetRegistration(){havePrevious=false;displayWarp=Registration.identity();registrationStatus="Registration reset";}
+    void allocateAnalysis(){
+        if(analysisTexture!=0)glDeleteTextures(1,new int[]{analysisTexture},0);
+        if(analysisFbo!=0)glDeleteFramebuffers(1,new int[]{analysisFbo},0);
+        aw=Math.max(16,Math.round(128f*w/Math.max(w,h)));
+        ah=Math.max(16,Math.round(128f*h/Math.max(w,h)));
+        analysisTexture=texture(GL_TEXTURE_2D);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,aw,ah,0,GL_RGBA,GL_UNSIGNED_BYTE,null);
+        analysisFbo=attach(analysisTexture);
+        if(analysisFbo==0)throw new IllegalStateException("Registration framebuffer incomplete");
+        analysisBytes=ByteBuffer.allocateDirect(aw*ah*4);
+        analysisCurrent=new float[aw*ah];analysisPrevious=new float[aw*ah];resetRegistration();
+    }
+    Registration.Fit estimate(int mode){
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,rawFbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,analysisFbo);
+        glBlitFramebuffer(0,0,w,h,0,0,aw,ah,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        glBindFramebuffer(GL_FRAMEBUFFER,analysisFbo);
+        analysisBytes.position(0);glReadPixels(0,0,aw,ah,GL_RGBA,GL_UNSIGNED_BYTE,analysisBytes);
+        for(int i=0;i<analysisCurrent.length;i++){int k=i*4;analysisCurrent[i]=.2126f*(analysisBytes.get(k)&255)+.7152f*(analysisBytes.get(k+1)&255)+.0722f*(analysisBytes.get(k+2)&255);}
+        Registration.Fit f=havePrevious?Registration.estimate(analysisCurrent,analysisPrevious,aw,ah,mode,settings.searchRadius):null;
+        float[] tmp=analysisPrevious;analysisPrevious=analysisCurrent;analysisCurrent=tmp;havePrevious=true;return f;
+    }
+    static void warpUniform(int p,String x,String y,double[] m){
+        glUniform3f(glGetUniformLocation(p,x),(float)m[0],(float)m[1],(float)m[2]);
+        glUniform3f(glGetUniformLocation(p,y),(float)m[3],(float)m[4],(float)m[5]);
+    }
     PreviewRenderer(Settings s,GLSurfaceView v,Listener l){settings=s;view=v;listener=l;}
     static final String VERT="""
         #version 300 es
@@ -44,6 +77,7 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
         in vec2 uv;out vec4 color;
         uniform sampler2D current,previous;
         uniform vec2 pixel;
+        uniform vec3 historyX,historyY;
         uniform float temporal,threshold,spatial,valid,dither,frame;
         float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
         float distanceRGB(vec3 a,vec3 b){vec3 d=abs(a-b);return max(abs(lum(a)-lum(b)),.55*max(d.r,max(d.g,d.b)));}
@@ -52,9 +86,12 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
           vec2 offsets[4]=vec2[4](vec2(1.,0.),vec2(-1.,0.),vec2(0.,1.),vec2(0.,-1.));
           for(int i=0;i<4;i++){vec3 n=texture(current,uv+offsets[i]*pixel).rgb;float q=distanceRGB(c,n)/max(threshold,.003);float weight=exp(-q*q)*spatial;sum+=weight*n;total+=weight;}
           c=sum/total;
-          vec3 p=texture(previous,uv).rgb;
+          vec3 centered=vec3(uv-.5,1.);
+          vec2 prevUV=vec2(dot(historyX,centered),dot(historyY,centered))+.5;
+          float inside=all(greaterThanEqual(prevUV,vec2(0.)))&&all(lessThanEqual(prevUV,vec2(1.)))?1.:0.;
+          vec3 p=texture(previous,clamp(prevUV,0.,1.)).rgb;
           float delta=distanceRGB(c,p);
-          float retain=valid*temporal*(1.-smoothstep(threshold,threshold*2.5,delta));
+          float retain=inside*valid*temporal*(1.-smoothstep(threshold,threshold*2.5,delta));
           vec3 result=mix(c,p,retain);
           float noise=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233))+frame*.75487766)*43758.5453)-.5;
           // Dither the 8-bit history to avoid quantisation lock at high retention.
@@ -67,6 +104,8 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
         in vec2 uv;out vec4 color;
         uniform sampler2D raw,filtered;
         uniform vec2 scale;
+        uniform vec3 eisX,eisY;
+        uniform float crop;
         uniform float gain,mono;
         uniform int rotation,mirror,mode;
         void main(){
@@ -76,6 +115,9 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
           if(rotation==90)q=vec2(1.-q.y,q.x);
           else if(rotation==180)q=1.-q;
           else if(rotation==270)q=vec2(q.y,1.-q.x);
+          vec3 samplePoint=vec3((q-.5)*(1.-crop),1.);
+          q=vec2(dot(eisX,samplePoint),dot(eisY,samplePoint))+.5;
+          if(any(lessThan(q,vec2(0.)))||any(greaterThan(q,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
           vec3 original=texture(raw,q).rgb;
           if(mode==2||(mode==1&&p.x<.5)){color=vec4(original,1.);return;}
           if(mode==1&&abs(p.x-.5)<.002){color=vec4(.8,.8,.8,1.);return;}
@@ -92,7 +134,7 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
     @Override public void onSurfaceCreated(GL10 unused,EGLConfig config){
         failed=false;w=0;h=0;valid=false;rawValid=false;generation=-2;pending.set(false);
         // Context may have been lost. Names from the previous context are invalid.
-        raw=rawFbo=0;history[0]=history[1]=fbo[0]=fbo[1]=0;
+        raw=rawFbo=analysisTexture=analysisFbo=0;history[0]=history[1]=fbo[0]=fbo[1]=0;resetRegistration();
         try{
             copyProgram=program(COPY);filterProgram=program(FILTER);displayProgram=program(DISPLAY);
             int[] ids={0};glGenVertexArrays(1,ids,0);vao=ids[0];glBindVertexArray(vao);
@@ -121,7 +163,7 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
         if(fbo[0]==0||fbo[1]==0)throw new IllegalStateException("History framebuffer incomplete");
         // Initialise both history targets so even an invalid history sample is defined.
         for(int target:fbo){glBindFramebuffer(GL_FRAMEBUFFER,target);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
-        glBindFramebuffer(GL_FRAMEBUFFER,0);valid=false;rawValid=false;index=0;
+        allocateAnalysis();glBindFramebuffer(GL_FRAMEBUFFER,0);valid=false;rawValid=false;index=0;
     }
     static void uniform(int p,String n,float x){glUniform1f(glGetUniformLocation(p,n),x);}
     static void integer(int p,String n,int x){glUniform1i(glGetUniformLocation(p,n),x);}
@@ -132,24 +174,37 @@ final class PreviewRenderer implements GLSurfaceView.Renderer {
         try{
             Format f=format;
             if(w!=f.w()||h!=f.h())allocateTargets(f.w(),f.h());
-            if(generation!=f.generation()){generation=f.generation();valid=false;rawValid=false;}
-            boolean clear=reset.getAndSet(false);if(clear)valid=false;
+            if(generation!=f.generation()){generation=f.generation();valid=false;rawValid=false;resetRegistration();}
+            boolean clear=reset.getAndSet(false);if(clear){valid=false;resetRegistration();}
+            double[] historyWarp=Registration.identity();
             boolean newFrame=pending.getAndSet(false);
             if(newFrame){cameraTexture.updateTexImage();cameraTexture.getTransformMatrix(matrix);
                 glBindFramebuffer(GL_FRAMEBUFFER,rawFbo);glViewport(0,0,w,h);glUseProgram(copyProgram);bind(copyProgram,"camera",0,GLES11Ext.GL_TEXTURE_EXTERNAL_OES,oes);glUniformMatrix4fv(glGetUniformLocation(copyProgram,"transform"),1,false,matrix,0);draw();rawValid=true;
+                if(settings.registration!=0||settings.softwareEis){
+                    Registration.Fit fit=estimate(settings.registration==0?2:settings.registration);
+                    if(fit==null){valid=false;displayWarp=Registration.identity();registrationStatus="Alignment unavailable: history rejected";}
+                    else{
+                        double[] motion=Registration.normalized(fit.m(),aw,ah);
+                        if(settings.registration!=0)historyWarp=motion;
+                        displayWarp=settings.softwareEis?Registration.stabilize(displayWarp,motion,settings.eisRetention,settings.eisCrop):Registration.identity();
+                        registrationStatus="Alignment "+fit.inliers()+"/"+fit.total()+" inliers";
+                    }
+                }else{resetRegistration();registrationStatus="Registration off";}
             }
             if(rawValid&&(newFrame||clear||!valid)){
                 int next=1-index;glBindFramebuffer(GL_FRAMEBUFFER,fbo[next]);glViewport(0,0,w,h);glUseProgram(filterProgram);
                 bind(filterProgram,"current",0,GL_TEXTURE_2D,raw);bind(filterProgram,"previous",1,GL_TEXTURE_2D,history[index]);
                 glUniform2f(glGetUniformLocation(filterProgram,"pixel"),1f/w,1f/h);
+                warpUniform(filterProgram,"historyX","historyY",historyWarp);
                 uniform(filterProgram,"temporal",settings.temporal);uniform(filterProgram,"threshold",settings.motionThreshold);uniform(filterProgram,"spatial",settings.spatial);uniform(filterProgram,"valid",valid?1:0);uniform(filterProgram,"dither",halfFloat?0:1f/255);uniform(filterProgram,"frame",frame++%4096);draw();index=next;valid=true;
             }
             glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,screenW,screenH);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
             if(rawValid&&valid){
-                int rotation=(f.sensor()+(f.front()?displayDegrees:-displayDegrees)+360)%360;
+                int rotation=(f.sensor()+(f.front()?displayDegrees:-displayDegrees)+settings.rotation+720)%360;
                 float aspect=(rotation==90||rotation==270)?(float)h/w:(float)w/h, screen=(float)screenW/screenH;
                 float sx=Math.min(1,aspect/screen),sy=Math.min(1,screen/aspect);
                 glUseProgram(displayProgram);bind(displayProgram,"raw",0,GL_TEXTURE_2D,raw);bind(displayProgram,"filtered",1,GL_TEXTURE_2D,history[index]);glUniform2f(glGetUniformLocation(displayProgram,"scale"),sx,sy);
+                warpUniform(displayProgram,"eisX","eisY",settings.softwareEis?displayWarp:Registration.identity());uniform(displayProgram,"crop",settings.softwareEis?settings.eisCrop:0);
                 uniform(displayProgram,"gain",(float)Math.pow(2,settings.gainStops));uniform(displayProgram,"mono",settings.mono?1:0);integer(displayProgram,"rotation",rotation);integer(displayProgram,"mirror",f.front()?1:0);integer(displayProgram,"mode",settings.view);draw();
                 if(snapshot.getAndSet(false))capture();
             }else if(snapshot.getAndSet(false))listener.error("No camera frame to save yet");

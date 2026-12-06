@@ -7,4 +7,7 @@ final class Settings {
     volatile int mode=0; // auto, hardware boost, manual
     volatile long exposureNs=33_000_000;
     volatile int iso=800, maxWidth=1280;
+    volatile int rotation=0, pixelMode=0, hardwareStab=0, registration=0, searchRadius=6;
+    volatile boolean softwareEis=false;
+    volatile float eisRetention=.90f, eisCrop=.15f;
 }
